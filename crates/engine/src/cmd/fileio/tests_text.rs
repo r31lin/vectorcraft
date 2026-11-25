@@ -181,6 +181,14 @@ fn paragraphs_stay_on_their_artboard_and_next_to_their_column() {
     let got =
         String::from_utf8(b64(&s.execute("document.export", &json!({"format": "txt", "paragraphs": true, "lineBreaks": "space"})).unwrap())).unwrap();
     assert!(got.contains(&format!("{}\n", ragged.join(" "))), "{got}");
+
+    // A paragraph running past the artboard's bottom edge stays whole: its last line goes with
+    // the nearest artboard.
+    line(&mut s, 300.0, 494.0, "Ein Absatz, der über die Unterkante");
+    line(&mut s, 300.0, 502.5, "der Zeichenfläche hinausläuft.");
+    let got =
+        String::from_utf8(b64(&s.execute("document.export", &json!({"format": "txt", "paragraphs": true, "lineBreaks": "space"})).unwrap())).unwrap();
+    assert!(got.contains("Ein Absatz, der über die Unterkante der Zeichenfläche hinausläuft.\n"), "{got}");
 }
 
 #[test]

@@ -154,9 +154,15 @@ fn document_paragraphs(doc: &Document) -> Vec<Para> {
         match piece {
             Piece::Story(id, s) => slots.push(Ok((id, s))),
             Piece::Line(mut l) => {
-                // Lines on different artboards (a PDF's pages) never make one paragraph.
-                let at = vectorcraft_geom::Point::new(l.left, l.baseline);
-                l.board = doc.artboards.iter().position(|a| a.rect.contains(at));
+                // Lines on different artboards (a PDF's pages) never make one paragraph. A line off
+                // every artboard goes with the nearest, so type running past an edge stays whole.
+                let distance = |r: &vectorcraft_geom::Rect| {
+                    let dx = (r.x0 - l.left).max(l.left - r.x1).max(0.0);
+                    let dy = (r.y0 - l.baseline).max(l.baseline - r.y1).max(0.0);
+                    dx.hypot(dy)
+                };
+                l.board =
+                    doc.artboards.iter().enumerate().map(|(i, a)| (i, distance(&a.rect))).min_by(|(_, a), (_, b)| a.total_cmp(b)).map(|(i, _)| i);
                 slots.push(Err(lines.len()));
                 lines.push(l);
             }

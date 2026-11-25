@@ -33,7 +33,7 @@ pub(super) struct Line {
     strong: bool,
     /// Most of it is bold (or heavier): a heading, as against a paragraph's lead-in.
     bold: bool,
-    /// The artboard its start is on (`None`: on none).
+    /// The artboard its start is on, or nearest to (`None`: the document has none).
     pub board: Option<usize>,
 }
 

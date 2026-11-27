@@ -566,7 +566,9 @@ impl TextLine {
             if !on_line && !on_curve {
                 return false;
             }
-            if !pen && !run.is_empty() && !run.ends_with(is_space) && !text.starts_with(is_space) {
+            // A gap beside a tab is the tab's: it reaches the next tab stop ([`tab_stops`]).
+            let tab = run.ends_with('\t') || text.starts_with('\t');
+            if !pen && !tab && !run.is_empty() && !run.ends_with(is_space) && !text.starts_with(is_space) {
                 self.gaps.push(Gap { at: bytes, width: gap, em: self.last_size.min(at.size), on_line });
             }
             // A space the file draws between two glyphs spans the gaps on both sides of it.
@@ -1115,10 +1117,14 @@ pub(crate) struct Spacing {
 /// or each character its own) that place them there ([`place_each`]); else tracking that makes
 /// the line as long as in the file (the PDF placed each glyph, the layout sets them by their
 /// advances), spread over the gaps between characters (tracking follows each character, the last
-/// one's past the end of the line). Its bounds are laid out too.
+/// one's past the end of the line). Its bounds are laid out too. A tab reaches a tab stop where the
+/// file put the character after it ([`tab_stops`]).
 fn space_line(t: &mut TextObject, s: &Spacing) {
     let db = vectorcraft_text::FontDb::global();
     t.runs = s.runs.clone();
+    if let Some(stops) = tab_stops(t, s) {
+        t.para.tabs = stops;
+    }
     let on_path = !matches!(t.kind, TextKind::Point);
     // Measured as point type: type on a path stops at the path's end, which tracking moves.
     let point = |t: &TextObject| TextObject { kind: TextKind::Point, ..t.clone() };
@@ -1139,6 +1145,34 @@ fn space_line(t: &mut TextObject, s: &Spacing) {
         bounds = None;
     }
     t.cached_bounds = Some(bounds.unwrap_or_else(|| vectorcraft_text::layout(db, t).bounds));
+}
+
+/// The tab stops of a horizontal line of point type with tabs (`s` where the file put its glyphs):
+/// a left stop where the file put the character after each tab, so the tab lays out as wide as the
+/// file drew it (a default stop, every half inch, is where the file's seldom is) and whatever
+/// spacing the characters before it take, the ones after it stay where the file put them. `None`
+/// without tabs, or when the file didn't put the character after each tab further along.
+fn tab_stops(t: &TextObject, s: &Spacing) -> Option<Vec<vectorcraft_doc::TabStop>> {
+    let along = s.along.as_ref()?;
+    if t.vertical || !matches!(t.kind, TextKind::Point) || t.para.justify != vectorcraft_doc::Justify::Left {
+        return None;
+    }
+    let chars: Vec<char> = t.runs.iter().flat_map(|r| r.text.chars()).collect();
+    if !chars.contains(&'\t') || chars.len() != s.slots.len() {
+        return None;
+    }
+    let at = |i: usize| along.get(s.slots.get(i).copied().flatten()?.glyph).copied().filter(|x| x.is_finite());
+    let mut stops: Vec<vectorcraft_doc::TabStop> = vec![];
+    for (k, _) in chars.iter().enumerate().filter(|(_, c)| **c == '\t') {
+        let position = (k + 1..chars.len()).find_map(at)?;
+        let before = stops.last().map_or(at(k).unwrap_or(0.0), |s| s.position.max(at(k).unwrap_or(0.0)));
+        if position <= before || position > vectorcraft_doc::TabStop::MAX_POSITION {
+            return None;
+        }
+        let position = round(position);
+        stops.push(vectorcraft_doc::TabStop { position, align: vectorcraft_doc::TabAlign::Left, leader: String::new(), align_on: '.' });
+    }
+    Some(stops)
 }
 
 /// The type among `nodes` (and in their groups) set in fonts the file carries for families that
@@ -1262,6 +1296,8 @@ fn place_each(t: &TextObject, slots: &[Option<Slot>], along: &[f64], slant: f64,
     }
     // Each character's baseline shift, which the type's slant draws `slant` times as far along.
     let shifts: Vec<f64> = t.runs.iter().flat_map(|r| r.text.chars().map(move |_| r.style.baseline_shift)).collect();
+    // A tab reaches its tab stop wherever it starts: the spacing before it moves nothing after it.
+    let tabs: Vec<bool> = t.runs.iter().flat_map(|r| r.text.chars().map(|c| c == '\t')).collect();
     // Each character's target: where the file put it, if it put it anywhere.
     let target: Vec<Option<(f64, Option<f64>)>> =
         slots.iter().zip(&shifts).map(|(s, shift)| s.and_then(|s| Some((*along.get(s.glyph)? - slant * shift, s.advance)))).collect();
@@ -1281,7 +1317,12 @@ fn place_each(t: &TextObject, slots: &[Option<Slot>], along: &[f64], slant: f64,
         let mut own = vec![line; chars.len()];
         for w in placed.windows(2) {
             let ((a, da), (b, db)) = (w[0], w[1]);
-            *own.get_mut(b.checked_sub(1)?)? = db - da - line * (b - a - 1) as f64;
+            // Past a tab the characters move only by the spacing from the tab on.
+            let (from, moved) = match (a..b).rev().find(|&k| tabs.get(k) == Some(&true)) {
+                Some(k) => (k, 0.0),
+                None => (a, da),
+            };
+            *own.get_mut(b.checked_sub(1)?)? = db - moved - line * (b - from - 1) as f64;
         }
         // After the last character the file placed, spacing changes nothing: the line's.
         let last = placed.last()?.0;
@@ -1317,7 +1358,9 @@ fn place_each(t: &TextObject, slots: &[Option<Slot>], along: &[f64], slant: f64,
             }
         };
         let style = &t.runs.get(g.run)?.style;
-        let own = face.advance(g.gid) * style.size / face.units_per_em().max(1e-9) * style.h_scale / 100.0;
+        let is_tab = chars.binary_search(&g.byte).ok().and_then(|i| tabs.get(i)) == Some(&true);
+        // A tab is as wide as the layout makes it, to its tab stop (its glyph's advance isn't).
+        let own = if is_tab { g.advance } else { face.advance(g.gid) * style.size / face.units_per_em().max(1e-9) * style.h_scale / 100.0 };
         kerned_any |= (own - g.advance).abs() > size * 1e-6;
         if let Some(slot) = chars.binary_search(&g.byte).ok().and_then(|i| unkerned_pens.get_mut(i)) {
             slot.get_or_insert((pen, own));
@@ -1370,7 +1413,7 @@ fn place_each(t: &TextObject, slots: &[Option<Slot>], along: &[f64], slant: f64,
             }
         }
     };
-    let own = on_course(own, if kern.is_some() { &unkerned_pens } else { &kerned_pens }, &target, size);
+    let own = on_course(own, if kern.is_some() { &unkerned_pens } else { &kerned_pens }, &target, &tabs, size);
     let runs = restyled(t, kern, &own);
     // Laid out so, are they where the file put them? (A ligature the layout forms where the file
     // drew two glyphs moves those after it.)
@@ -1392,18 +1435,21 @@ fn place_each(t: &TextObject, slots: &[Option<Slot>], along: &[f64], slant: f64,
 /// a hair takes the same value after every character: small differences that add up along a line.
 /// Off course, each stretch of the line takes a share of the difference after every character
 /// (one run), as long a stretch as one share keeps on course.
-fn on_course(mut own: Vec<f64>, pens: &[Option<(f64, f64)>], target: &[Option<(f64, Option<f64>)>], size: f64) -> Vec<f64> {
+fn on_course(mut own: Vec<f64>, pens: &[Option<(f64, f64)>], target: &[Option<(f64, Option<f64>)>], tabs: &[bool], size: f64) -> Vec<f64> {
     let tolerance = size * 0.01;
-    // How much further along than `own` lays it out each glyph the file placed must go.
+    // How much further along than `own` lays it out each glyph the file placed must go. A tab
+    // reaches its tab stop wherever it starts: past it, only the spacing from the tab on counts.
     let mut at = 0.0;
     let mut behind = vec![];
     for (i, ((p, t), e)) in pens.iter().zip(target).zip(&own).enumerate() {
         if let (Some((p, _)), Some((t, _))) = (p, t) {
             behind.push((i, t - p - at));
         }
-        at += e;
+        at = if tabs.get(i) == Some(&true) { *e } else { at + e };
     }
-    if behind.iter().all(|(_, d)| d.abs() <= tolerance) {
+    // The stretches below carry their shares past a tab, which stops them: a line with tabs keeps
+    // its spacing as measured.
+    if behind.iter().all(|(_, d)| d.abs() <= tolerance) || tabs.contains(&true) {
         return own;
     }
     // The character the stretch starts at, how far the shares before it moved it, the last glyph

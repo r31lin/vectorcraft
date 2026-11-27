@@ -345,6 +345,40 @@ fn word_spacing_is_tracking_on_the_spaces_and_unkerned_type_opens_unkerned() {
     assert!(t[0].runs[0].style.tracking.abs() < 0.5);
 }
 
+/// A tab the file draws as a space glyph whose ActualText is the tab (as InDesign writes a bullet
+/// list's), the text after it set apart: the tab reaches a tab stop where the file put the
+/// character after it, the gap after it reads as no space, and the letters keep the font's spacing
+/// (laid out to a default stop, half an inch on, the tab ran past the line, and tracking squeezed
+/// every letter to make up for it).
+#[test]
+fn a_drawn_tab_reaches_a_stop_where_the_file_put_the_text_after_it() {
+    let text = "Grauweiss in Anlehnung an RAL 9002";
+    let content = format!("BT /F4 8 Tf 20 50 Td {} Tj /Span << /ActualText (\\t) >> BDC {} Tj EMC [-500 {}] TJ ET", gids("-"), gids(" "), gids(text));
+    let d = open_as(&page(&content, ""), TextAs::Text);
+    let t = texts(&d);
+    assert_eq!(t.len(), 1, "{:?}", plain(&d));
+    let t = &t[0];
+    assert_eq!(t.plain_text(), format!("-\t{text}"), "no space read from the gap after the tab");
+    // Where the file put the G: past the dash, the tab's glyph (a space) and the TJ gap of half an
+    // em, at 8 pt.
+    let at = (width('-') + width(' ') + 500.0) * 8.0 / 1000.0;
+    let stops: Vec<f64> = t.para.tabs.iter().map(|s| s.position).collect();
+    assert!(stops.len() == 1 && (stops[0] - at).abs() < 0.01, "a stop at {at}: {stops:?}");
+    assert!(t.runs.iter().all(|r| r.style.tracking.abs() < 0.5), "the letters as the font spaces them: {:?}", t.runs);
+    let laid = vectorcraft_text::layout(FontDb::global(), t);
+    let pens: Vec<(usize, f64)> = laid
+        .glyphs
+        .iter()
+        .scan(0.0, |pen, g| {
+            let x = *pen;
+            *pen += g.advance;
+            Some((g.byte, x))
+        })
+        .collect();
+    let g = pens.iter().find(|(b, _)| *b == 2).map(|(_, x)| *x);
+    assert!(g.is_some_and(|x| (x - at).abs() < 0.02), "the G laid out at {g:?}, where the file put it: {at}");
+}
+
 /// Type the font's kerning spaced (as editors write it) keeps the font's kerning.
 #[test]
 fn kerned_type_keeps_the_fonts_kerning() {

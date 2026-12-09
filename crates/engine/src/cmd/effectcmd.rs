@@ -8,10 +8,10 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use craft_geom::{FillRule, PathData};
 use serde_json::{Value, json};
 use vectorcraft_doc::appearance::SharedStack;
 use vectorcraft_doc::{Document, Effect, Node, NodeKind, StrokeLayer};
-use vectorcraft_geom::{FillRule, PathData};
 use vectorcraft_render::effects;
 
 use super::appearance::{
@@ -237,7 +237,7 @@ fn deferred_status(s: &mut Session, _: &Value) -> Result<Value> {
 fn draw_small(renderer: &mut vectorcraft_render::Renderer, doc: &Document, n: &Arc<Node>) -> bool {
     let Some(b) = n.geometric_bounds() else { return false };
     let scale = 64.0 / b.width().max(b.height()).max(1.0);
-    let view = vectorcraft_geom::Affine::scale(scale) * vectorcraft_geom::Affine::translate((1.0 - b.x0, 1.0 - b.y0));
+    let view = craft_geom::Affine::scale(scale) * craft_geom::Affine::translate((1.0 - b.x0, 1.0 - b.y0));
     renderer.stats = Default::default();
     renderer.render_node(doc, n, 66, 66, view);
     renderer.stats.culled == 0
@@ -287,6 +287,15 @@ fn refresh_deferred(s: &mut Session, p: &Value) -> Result<Value> {
         whole
     });
     Ok(json!({"refreshed": counts.refreshed, "stillDeferred": counts.still_deferred, "failed": counts.failed}))
+}
+
+/// Report the first rendered 3D effect that keeps its shaded faces after an edit.
+fn with_render_warning(s: &Session, ids: &[NodeId], mut out: Value) -> Result<Value> {
+    let d = &s.doc()?.doc;
+    if let Some(message) = ids.iter().filter_map(|id| d.node(*id)).find_map(|n| effects::rendered_warning(d, n)) {
+        out["warning"] = json!(message);
+    }
+    Ok(out)
 }
 
 fn ids_json(ids: &[NodeId]) -> Value {
@@ -569,7 +578,7 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let landed = first.and_then(|n| at.effects_item(&n.appearance, C).ok().flatten());
     let index = first.and_then(|n| n.appearance.effects_at(landed)).map_or(0, |fx| fx.len().saturating_sub(1));
-    Ok(json!({ "ids": ids_json(&ids), "index": index, "item": landed }))
+    with_render_warning(s, &ids, json!({ "ids": ids_json(&ids), "index": index, "item": landed }))
 }
 
 /// The selected objects a Pathfinder effect should group before it applies: it combines the
@@ -891,7 +900,7 @@ pub(crate) fn set_params(s: &mut Session, p: &Value) -> Result<Value> {
         let ids: Vec<&str> =
             targets.iter().filter_map(|&(id, at, index)| d.node(id)?.appearance.effects_at(at)?.get(index).map(|e| e.id.as_str())).collect();
         if !ids.is_empty() && ids.iter().all(|id| *id == to) {
-            return Ok(json!({ "ids": [] }));
+            return with_render_warning(s, &targets.iter().map(|t| t.0).collect::<Vec<_>>(), json!({ "ids": [] }));
         }
     }
     // Pathfinder effects given the values they already evaluate with, and nothing else to change,
@@ -900,7 +909,7 @@ pub(crate) fn set_params(s: &mut Session, p: &Value) -> Result<Value> {
         let d = &s.doc()?.doc;
         let fx: Vec<&Effect> = targets.iter().filter_map(|&(id, at, index)| d.node(id)?.appearance.effects_at(at)?.get(index)).collect();
         if !fx.is_empty() && fx.iter().all(|e| pathfinder_edit_changes_nothing(e, &params)) {
-            return Ok(json!({ "ids": [] }));
+            return with_render_warning(s, &targets.iter().map(|t| t.0).collect::<Vec<_>>(), json!({ "ids": [] }));
         }
     }
     // An SVG filter is named by its id: another filter renames the effect.
@@ -947,7 +956,7 @@ pub(crate) fn set_params(s: &mut Session, p: &Value) -> Result<Value> {
         let d = &s.doc()?.doc;
         let fx: Vec<&Effect> = targets.iter().filter_map(|&(id, at, index)| d.node(id)?.appearance.effects_at(at)?.get(index)).collect();
         if !fx.is_empty() && fx.iter().all(|e| three_d_edit_changes_nothing(e, &params)) {
-            return Ok(json!({ "ids": [] }));
+            return with_render_warning(s, &targets.iter().map(|t| t.0).collect::<Vec<_>>(), json!({ "ids": [] }));
         }
     }
     // The effect edited, when every target has one at `index` and all are the same: a dialog's
@@ -982,7 +991,7 @@ pub(crate) fn set_params(s: &mut Session, p: &Value) -> Result<Value> {
             true
         })
     })?;
-    Ok(json!({ "ids": ids_json(&ids) }))
+    with_render_warning(s, &ids, json!({ "ids": ids_json(&ids) }))
 }
 
 /// Does effect `id` take a `bevel` (Extrude & Bevel, Extrude & Bevel (Classic)), which may be a

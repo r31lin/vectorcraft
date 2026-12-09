@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use kurbo::{Affine, Rect};
 use serde_json::{Value, json};
 use vectorcraft_doc::{Document, Justify, NodeId, NodeKind, TextKind, TextObject, TextRun};
-use vectorcraft_geom::shapes;
+use craft_geom::shapes;
 use vectorcraft_text::FontDb;
 
 use super::super::super::typecmd::{refresh_bounds, with_overflow};

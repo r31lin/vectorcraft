@@ -156,7 +156,7 @@ fn document_paragraphs(doc: &Document) -> Vec<Para> {
             Piece::Line(mut l) => {
                 // Lines on different artboards (a PDF's pages) never make one paragraph. A line off
                 // every artboard goes with the nearest, so type running past an edge stays whole.
-                let distance = |r: &vectorcraft_geom::Rect| {
+                let distance = |r: &craft_geom::Rect| {
                     let dx = (r.x0 - l.left).max(l.left - r.x1).max(0.0);
                     let dy = (r.y0 - l.baseline).max(l.baseline - r.y1).max(0.0);
                     dx.hypot(dy)

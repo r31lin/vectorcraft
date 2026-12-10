@@ -30,8 +30,12 @@ const ENCODING: FormatOption = FormatOption {
 };
 const LINE_ENDINGS: FormatOption =
     FormatOption { name: "lineEndings", ty: "string", default: "\"lf\"", description: "lf (macOS, Linux) or crlf (Windows)" };
-const SELECTION_ONLY: FormatOption =
-    FormatOption { name: "selectionOnly", ty: "boolean", default: "false", description: "only the selected type objects (document.export)" };
+const SELECTION_ONLY: FormatOption = FormatOption {
+    name: "selectionOnly",
+    ty: "boolean",
+    default: "false",
+    description: "only the selected type objects (document.export and file.exportAs)",
+};
 
 const PARAGRAPHS: FormatOption = FormatOption {
     name: "paragraphs",

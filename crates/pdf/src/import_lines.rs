@@ -133,7 +133,7 @@ fn block(nodes: &[Arc<Node>], lines: &HashMap<NodeId, LineFacts>) -> (usize, Opt
         if !alike || at.x.abs() > size * 0.02 || !(step > size * 0.5 && step < size * 4.0) {
             break;
         }
-        let slot = if wraps { &mut leading } else { &mut para };
+        let slot = if wraps && !starts_item(t) { &mut leading } else { &mut para };
         match *slot {
             Some(s) if (s - step).abs() > size * 0.01 => break,
             Some(_) => {}
@@ -193,21 +193,25 @@ fn area_type(nodes: &[Arc<Node>], lines: &HashMap<NodeId, LineFacts>, b: &Block)
     let texts: Vec<(&TextObject, &LineFacts)> = nodes.iter().map(|n| line(n, lines)).collect::<Option<_>>()?;
     let (first, _) = texts.first()?;
     let size = first.first_style().size;
+    let wraps: Vec<bool> = wrapping(&texts);
     // Each line's tracking and word spacing. A justified line spaces its words out (word spacing,
     // `Tw`), which justification does again (#722); word spacing the same on every line is the
     // type's own.
     // A wrapped line's spaces may each be tracked apart, within a fiftieth of an em of each other.
-    let spacings: Vec<(f64, Option<f64>)> =
-        texts.iter().map(|(t, f)| line_spacing(t, if f.wraps { SPACE_TRACKING_TOLERANCE } else { EVEN_TRACKING })).collect::<Option<_>>()?;
+    let spacings: Vec<(f64, Option<f64>)> = texts
+        .iter()
+        .zip(&wraps)
+        .map(|((t, _), w)| line_spacing(t, if *w { SPACE_TRACKING_TOLERANCE } else { EVEN_TRACKING }))
+        .collect::<Option<_>>()?;
     let trackings: Vec<f64> = spacings.iter().map(|(t, _)| *t).collect();
     let words: Vec<Option<f64>> = spacings.iter().map(|(_, w)| *w).collect();
-    let wrapped: Vec<f64> = texts.iter().filter(|(_, f)| f.wraps).map(|(_, f)| f.length).collect();
+    let wrapped: Vec<f64> = texts.iter().zip(&wraps).filter(|(_, w)| **w).map(|((_, f), _)| f.length).collect();
     let longest = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
     let mut tries = vec![];
     // Wrapped lines all as long: justified (a paragraph's last line aligned left), tracked and
     // word spaced as the lines that end paragraphs are (the others are spaced out).
     let full = longest(&wrapped);
-    let ends: Vec<usize> = texts.iter().enumerate().filter(|(_, (_, f))| !f.wraps).map(|(i, _)| i).collect();
+    let ends: Vec<usize> = wraps.iter().enumerate().filter(|(_, w)| !**w).map(|(i, _)| i).collect();
     let end_words: Vec<Option<f64>> = ends.iter().filter_map(|i| words.get(*i).copied()).collect();
     if wrapped.len() >= 2
         && wrapped.iter().all(|l| (full - l).abs() <= size * 0.02)
@@ -230,6 +234,7 @@ fn area_type(nodes: &[Arc<Node>], lines: &HashMap<NodeId, LineFacts>, b: &Block)
 fn laid_out(texts: &[(&TextObject, &LineFacts)], b: &Block, justify: Justify, width: f64, tracking: f64, word: f64) -> Option<TextObject> {
     let (first, _) = texts.first()?;
     let size = first.first_style().size;
+    let wraps: Vec<bool> = wrapping(texts);
     // Leading as set, unless it is Auto's (120% of the size).
     let explicit =
         (b.leading - size * 1.2).abs() > size * 1e-3 || texts.iter().any(|(t, _)| t.runs.iter().any(|r| (r.style.size - size).abs() > 1e-9));
@@ -238,7 +243,7 @@ fn laid_out(texts: &[(&TextObject, &LineFacts)], b: &Block, justify: Justify, wi
         Some(last) if last.style == style => last.text.push_str(text),
         _ => runs.push(TextRun { text: text.to_string(), style, inline: None }),
     };
-    for (k, (t, f)) in texts.iter().enumerate() {
+    for (k, ((t, _), wrapped)) in texts.iter().zip(&wraps).enumerate() {
         let mut style = CharStyle::default();
         for r in &t.runs {
             style = r.style.clone();
@@ -248,7 +253,7 @@ fn laid_out(texts: &[(&TextObject, &LineFacts)], b: &Block, justify: Justify, wi
         }
         // A wrapped line's space, or the end of a paragraph.
         if k + 1 < texts.len() {
-            if f.wraps {
+            if *wrapped {
                 style.tracking = tracking + word;
                 push(" ", style);
             } else {
@@ -294,14 +299,34 @@ fn laid_out(texts: &[(&TextObject, &LineFacts)], b: &Block, justify: Justify, wi
     let plain = t.plain_text();
     let same = !laid.overflow
         && laid.lines.len() == texts.len()
-        && laid.lines.iter().zip(texts).zip(&b.ys).all(|((l, (line, f)), y)| {
+        && laid.lines.iter().zip(texts.iter().zip(&wraps)).zip(&b.ys).all(|((l, ((line, f), wrapped)), y)| {
             let text = plain.get(l.start..l.end).unwrap_or_default();
             text.trim() == line.plain_text().trim()
                 && (l.baseline - y).abs() <= size * 0.05
-                && (justify != Justify::JustifyLeft || !f.wraps || (l.x1 - f.length).abs() <= size * 0.05)
+                && (justify != Justify::JustifyLeft || !*wrapped || (l.x1 - f.length).abs() <= size * 0.05)
         });
     t.cached_bounds = Some(laid.bounds);
     same.then_some(t)
+}
+
+/// Whether line `t` starts a list item: a bullet, or a dash before a tab. The line before it ended
+/// its paragraph even if it ends in a space (as an InDesign list's lines may).
+fn starts_item(t: &TextObject) -> bool {
+    let text = t.plain_text();
+    let mut chars = text.trim_start().chars();
+    match chars.next() {
+        Some('\u{2022}' | '\u{25aa}' | '\u{25a0}' | '\u{25e6}' | '\u{25cf}' | '\u{25cb}' | '\u{25ba}' | '\u{25b8}' | '\u{2023}') => {
+            chars.next().is_some_and(|c| c == '\t' || c == ' ' || c == '\u{a0}')
+        }
+        Some('\u{2013}' | '\u{2014}' | '-') => chars.next() == Some('\t'),
+        _ => false,
+    }
+}
+
+/// Each of `texts`' lines: whether it wrapped into the next (it ends in a space and the next
+/// doesn't start a list item).
+fn wrapping(texts: &[(&TextObject, &LineFacts)]) -> Vec<bool> {
+    texts.iter().enumerate().map(|(k, (_, f))| f.wraps && !texts.get(k + 1).is_some_and(|(t, _)| starts_item(t))).collect()
 }
 
 /// Lines of point type in a row among `nodes` that were wrapped in a frame become one area type

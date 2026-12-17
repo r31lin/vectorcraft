@@ -311,6 +311,21 @@ fn justified_lines_come_back_as_area_type_only_with_their_word_gaps_alike() {
 }
 
 #[test]
+fn a_line_ending_in_a_space_before_a_list_item_ends_its_paragraph() {
+    // An InDesign list whose first item's line ends in a space (#86110, page 11): the next item
+    // starts a paragraph of its own, not the same one after a space.
+    let bytes = source_sans(&[
+        (20.0, 50.0, 10.0, "\u{2022} Hooks and leads "),
+        (20.0, 62.0, 10.0, "\u{2022} Clips and lures "),
+        (20.0, 74.0, 10.0, "swivels"),
+    ]);
+    let t = texts(&import(&bytes).unwrap());
+    let plain: Vec<String> = t.iter().map(TextObject::plain_text).collect();
+    assert!(plain.iter().all(|p| !p.contains(" \u{2022}")), "an item runs on after the one before it: {plain:?}");
+    assert_eq!(plain.join("\n"), "\u{2022} Hooks and leads\n\u{2022} Clips and lures swivels");
+}
+
+#[test]
 fn lines_that_were_not_wrapped_stay_point_type() {
     // A list: each line its own, none ending in a space.
     let bytes = source_sans(&[(20.0, 50.0, 10.0, "Hooks"), (20.0, 62.0, 10.0, "Swivels"), (20.0, 74.0, 10.0, "Leads")]);

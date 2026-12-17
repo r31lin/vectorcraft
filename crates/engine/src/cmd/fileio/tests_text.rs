@@ -191,6 +191,55 @@ fn paragraphs_stay_on_their_artboard_and_next_to_their_column() {
     assert!(got.contains("Ein Absatz, der über die Unterkante der Zeichenfläche hinausläuft.\n"), "{got}");
 }
 
+/// A table's cells, evenly spaced down a column, and lettered notes are each a paragraph of their
+/// own: a cell ends where the next one's first word would still have fitted, and a note starts
+/// with its marker.
+#[test]
+fn table_cells_and_list_items_are_paragraphs_of_their_own() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 600, "height": 500})).unwrap();
+    let line = |s: &mut Session, x: f64, y: f64, t: &str| {
+        s.execute("text.create", &json!({"x": x, "y": y, "size": 8, "text": t})).unwrap();
+    };
+    let cells = ["Exécution", "Largeur de passage max.", "Durée d’ouverture / de fermeture", "Cycles par jour", "Moteur"];
+    for (k, t) in cells.iter().enumerate() {
+        line(&mut s, 30.0, 100.0 + 19.5 * k as f64, t);
+    }
+    let notes = [
+        "(a) Profondeur – Profondeur à l’abri du gel (en Allemagne = 800 mm)",
+        "(b) Conduit pour câbles d’alimentation et de commande. Réaliser l’angle de 90° avec deux manchons de 45°",
+        "(c) Conduit M25 pour la boucle d’induction. Le conduit doit être accessible par le revêtement de la chaussée.",
+    ];
+    for (k, t) in notes.iter().enumerate() {
+        line(&mut s, 30.0, 300.0 + 9.6 * k as f64, t);
+    }
+    // A table's labels and values side by side, rows set as close as running text: the longest
+    // value is a cell of its own too.
+    let rows = [
+        ("Durée d’ouverture / de fermeture", "3 à 6 secondes (en fonction de la longueur de lisse et des accessoires)"),
+        ("Durée de mise en marche (ED)", "75%"),
+        ("Cycles par jour", "Jusqu’à 300"),
+        ("Total des cycles (longévité)", "Jusqu’à 500 000"),
+    ];
+    for (k, (label, value)) in rows.iter().enumerate() {
+        line(&mut s, 330.0, 100.0 + 10.5 * k as f64, label);
+        line(&mut s, 444.0, 100.0 + 10.5 * k as f64, value);
+    }
+    let got =
+        String::from_utf8(b64(&s.execute("document.export", &json!({"format": "txt", "paragraphs": true, "lineBreaks": "space"})).unwrap())).unwrap();
+    let cells_and_values = rows.iter().flat_map(|(l, v)| [l, v]);
+    for t in cells.iter().chain(&notes).chain(cells_and_values) {
+        assert!(got.lines().any(|l| l == *t), "{t:?} is not a paragraph of its own:\n{got}");
+    }
+
+    // A line broken by hand after a comma goes on: the sentence continues on the next line.
+    line(&mut s, 30.0, 400.0, "IP 44, plage de températures : de –20 °C à +40 °C,");
+    line(&mut s, 30.0, 409.6, "tension de service : de 12 à 24 V CC, 12 V CA ; puissance de commutation : 30 V CC / 2,5 A");
+    let got =
+        String::from_utf8(b64(&s.execute("document.export", &json!({"format": "txt", "paragraphs": true, "lineBreaks": "space"})).unwrap())).unwrap();
+    assert!(got.contains("+40 °C, tension de service"), "{got}");
+}
+
 #[test]
 fn paragraphs_with_ids_come_back_edited() {
     let mut s = Session::new();

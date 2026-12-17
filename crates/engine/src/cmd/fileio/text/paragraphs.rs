@@ -8,7 +8,11 @@
 //! ends:
 //! - in justified lines (most lines as long as the longest, and each of the others ending a
 //!   sentence or a lead-in), after a line clearly shorter;
-//! - in ragged lines, after a shorter line that ends a sentence;
+//! - in ragged lines, after a shorter line that ends a sentence, and after a line the next line's
+//!   first word would have fitted on (it ended on purpose: a table's cell, a line break);
+//! - before a line that starts a list item (a bullet, or a marker such as `(a)` or `1.`);
+//! - after every line in lines spaced looser than running text, or where the next line's first
+//!   word would have fitted on most lines (a table's column, a list);
 //! - before a line that starts bold among lines that don't, and between a line mostly bold (a
 //!   heading) and one that isn't;
 //! - before a line indented past the block's left edge (a first-line indent).
@@ -109,6 +113,9 @@ const SHORT_JUSTIFIED: f64 = 0.9;
 const SHORT_RAGGED: f64 = 0.8;
 /// Lines at least this long (of the longest) count as full.
 const FULL: f64 = 0.97;
+/// Lines spaced further apart than this (ems) are each a paragraph of their own: running text is
+/// set closer, a table's rows or a list's entries looser.
+const LOOSE: f64 = 1.75;
 
 /// A paragraph that lines of point type make.
 pub(super) struct Group {
@@ -140,7 +147,7 @@ pub(super) fn paragraphs(lines: &[Line]) -> Vec<Group> {
         for chain in columns(lines, &blocks) {
             let seq: Vec<usize> = chain.iter().filter_map(|&b| blocks.get(b)).flat_map(|b| b.lines.iter().copied()).collect();
             let leading = chain.iter().filter_map(|&b| blocks.get(b)?.leading).next();
-            let (paras, justified) = split(lines, &seq, &indented);
+            let (paras, justified) = split(lines, &seq, &indented, leading);
             out.extend(paras.into_iter().map(|p| Group { leading: leading.filter(|_| p.len() > 1), lines: p, justified }));
         }
         start = end.max(start + 1);
@@ -268,9 +275,48 @@ fn ends_sentence(text: &str) -> bool {
     text.trim_end().trim_end_matches(['"', '\'', '»', '«', '”', '“', '’', ')', ']']).ends_with(['.', '!', '?', '…'])
 }
 
-/// The run of lines `seq` (a block's, or its columns') cut into paragraphs, and whether its
-/// lines are justified.
-fn split(lines: &[Line], seq: &[usize], indented: &[bool]) -> (Vec<Vec<usize>>, bool) {
+/// Whether `text` starts a list item: a bullet, a dash before a tab, or a marker such as `(a)`,
+/// `a)`, `1)` or `1.` before a space or tab.
+fn starts_item(text: &str) -> bool {
+    let t = text.trim_start();
+    let mut chars = t.chars();
+    match chars.next() {
+        Some('•' | '▪' | '■' | '◦' | '●' | '○' | '►' | '▸' | '‣') => return true,
+        Some('–' | '—' | '-') => return chars.next() == Some('\t'),
+        _ => {}
+    }
+    let open = t.starts_with('(');
+    let rest = t.strip_prefix('(').unwrap_or(t);
+    let mark: String = rest.chars().take_while(|c| c.is_alphanumeric()).collect();
+    let after = rest.get(mark.len()..).unwrap_or_default();
+    let letter = mark.chars().count() == 1 && mark.chars().all(char::is_alphabetic);
+    let number = (1..=2).contains(&mark.len()) && mark.chars().all(|c| c.is_ascii_digit());
+    let spaced = |s: &str| s.starts_with([' ', '\t', '\u{a0}']);
+    ((letter || number) && after.strip_prefix(')').is_some_and(spaced)) || (!open && number && after.strip_prefix('.').is_some_and(spaced))
+}
+
+/// Whether the first word of `next` would have fitted at the end of `line` (in lines no longer
+/// than `longest`): ragged type wraps only when it doesn't, so `line` ended on purpose. A line
+/// that ends in a hyphen was broken inside a word, and one that ends in a comma or semicolon goes
+/// on (a line broken by hand inside a sentence; a table's cell doesn't end so). The word's width
+/// is its share of `next`'s.
+fn next_word_fits(line: &Line, next: &Line, longest: f64) -> bool {
+    if line.text.trim_end().ends_with(['-', '\u{ad}', '\u{2010}', ',', ';']) {
+        return false;
+    }
+    let text = next.text.trim();
+    let chars = text.chars().count();
+    let Some(word) = text.split_whitespace().next().map(|w| w.chars().count()) else { return false };
+    if chars == 0 {
+        return false;
+    }
+    let per_char = next.width / chars as f64;
+    line.width + per_char * (word + 1) as f64 <= FULL * longest
+}
+
+/// The run of lines `seq` (a block's, or its columns', `leading` apart) cut into paragraphs, and
+/// whether its lines are justified.
+fn split(lines: &[Line], seq: &[usize], indented: &[bool], leading: Option<f64>) -> (Vec<Vec<usize>>, bool) {
     let all: Vec<&Line> = seq.iter().filter_map(|&i| lines.get(i)).collect();
     let longest = longest(lines, seq);
     let inner = all.len().saturating_sub(1);
@@ -281,14 +327,23 @@ fn split(lines: &[Line], seq: &[usize], indented: &[bool]) -> (Vec<Vec<usize>>, 
     let ends_para = |l: &&Line| ends_sentence(&l.text) || l.text.trim_end().ends_with(':');
     let justified = all.len() >= 4 && full * 2 >= inner && all.iter().take(inner).all(|l| l.width >= FULL * longest || ends_para(l));
     let all_strong = all.iter().all(|l| l.strong);
+    let loose = leading.zip(all.first()).is_some_and(|(ld, l)| ld > LOOSE * l.size);
+    // Where the next line's first word would have fitted on most lines, the lines are a list or a
+    // table's column, not wrapped text: every line ends, the longest too.
+    let fits: Vec<bool> = all.windows(2).map(|w| matches!(w, [l, n] if !justified && next_word_fits(l, n, longest))).collect();
+    let listed = inner >= 3 && fits.iter().filter(|f| **f).count() * 3 >= inner * 2;
     let mut out = vec![];
     let mut para = vec![];
     for (k, (&i, l)) in seq.iter().zip(&all).enumerate() {
         para.push(i);
         let Some((&ni, n)) = seq.get(k + 1).zip(all.get(k + 1)) else { break };
-        let ends = indented.get(ni).copied().unwrap_or(false)
+        let ends = loose
+            || listed
+            || fits.get(k).copied().unwrap_or(false)
+            || indented.get(ni).copied().unwrap_or(false)
             || (justified && l.width < SHORT_JUSTIFIED * longest)
             || (!justified && l.width < SHORT_RAGGED * longest && ends_sentence(&l.text))
+            || starts_item(&n.text)
             || (!all_strong && n.strong && !l.strong)
             || l.bold != n.bold;
         if ends {
